@@ -1,0 +1,272 @@
+<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>FisH / Ripple</title>
+<style>
+*{box-sizing:border-box}body{--bg:#0d1117;--line:#30363d;--fg:#e6edf3;--muted:#9198a1;--green:#56d364;background:var(--bg);color:var(--fg);font:14px/1.6 system-ui;margin:0}
+body.light{--bg:white;--line:#d1d9e0;--fg:#1f2328;--muted:#59636e;--green:#116329}
+main{width:min(940px,94%);margin:clamp(48px,20vh,240px) auto}
+header,footer,nav{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+header{border-bottom:1px solid var(--line);padding-bottom:16px}strong{font-size:21px;letter-spacing:-.5px}small,output{font:12px Consolas,monospace;color:var(--muted)}
+button{background:var(--bg);color:var(--fg);border:1px solid var(--line);padding:6px 12px;border-radius:7px;cursor:pointer}
+button:hover,button:focus-visible{border-color:var(--green);color:var(--green)}
+#pond{padding:54px 0;touch-action:pan-y;user-select:none;cursor:crosshair}
+svg{width:100%;display:block}footer{border-top:1px solid var(--line);padding-top:15px;justify-content:space-between}
+p{color:var(--muted);font-size:13px}output{color:var(--green)}
+</style><main>
+<header><strong>FisH</strong><small> / RIPPLE &nbsp; 53 × 7</small><button style="margin-left:auto" id="theme">浅色 / 深色</button></header>
+<div id="pond" tabindex="0" role="button" aria-label="移动光标凝聚字形，按回车聚字">
+<svg viewBox="0 0 689 91"></svg></div>
+<footer><output></output><nav><button id="show">显示 FisH</button><button id="swim">放出小鱼</button><button id="cal">查阅热力图</button><button id="pause">暂停</button></nav></footer>
+<p>悬停聚字，单击固定，双击还原热力图。查阅时动画暂停，选择「恢复轮播」继续。</p>
+<p id="summary"></p><a style="color:var(--green)" href="https://github.com/SwordClanXiaoYu#js-contribution-activity" target="_blank" rel="noopener noreferrer">GitHub 贡献记录 ↗</a>
+</main><script>
+const data=/*DATA*/;
+const el=id=>document.getElementById(id),pond=el('pond'),svg=document.querySelector('svg'),statusLine=document.querySelector('output');
+const days=(data.days||[]).filter(Boolean).sort((a,b)=>a[0].localeCompare(b[0]));
+el('summary').textContent=days.length?days[0][0]+' — '+days[days.length-1][0]+'  ·  GitHub 公开快照':'当前预览使用模拟日历';
+const indices=Array.from({length:371},(_,i)=>i);
+const cells=indices.map(i=>{
+ const r=document.createElementNS(svg.namespaceURI,'rect');
+ for(const [k,v] of Object.entries({x:i%53*13+1.5,y:Math.floor(i/53)*13+1.5,width:10,height:10,rx:2}))r.setAttribute(k,v);
+ svg.append(r);return r
+});
+const near=indices.map(i=>[i-1,i+1,i-53,i+53].filter(j=>j>=0&&j<371&&Math.abs(j%53-i%53)<2));
+const clamp=x=>Math.max(0,Math.min(1,x)),S=Math.sin;
+let aim=26,center=26,pressure=0,mode='water',time=0,start=0,latched=false;
+let paused=matchMedia('(prefers-reduced-motion: reduce)').matches;
+// Two spatial value-noise fields with smoothly interpolated random time slices.
+const smooth=x=>x*x*(3-2*x),lerp=(a,b,t)=>a+(b-a)*t;
+function hash(x,y,z){
+ let h=Math.imul(x,374761393)^Math.imul(y,668265263)^Math.imul(z,1442695041);
+ h=Math.imul(h^(h>>>13),1274126177);
+ return ((h^(h>>>16))>>>0)/4294967296
+}
+function field(x,y,t){
+ const a=Math.floor(x),b=Math.floor(y),c=Math.floor(t);
+ const u=smooth(x-a),v=smooth(y-b),w=smooth(t-c);
+ const layer=k=>lerp(lerp(hash(a,b,k),hash(a+1,b,k),u),lerp(hash(a,b+1,k),hash(a+1,b+1,k),u),v);
+ return lerp(layer(c),layer(c+1),w)
+}
+function water(i,t){
+ const x=i%53,y=Math.floor(i/53);
+ const n=.68*field(x*.29+t*.22,y*.34-t*.13,t*.83)+.32*field(x*.64-t*.26,y*.68+t*.19,11+t*1.05);
+ return Math.round(3*clamp((n-.29)*2.05))
+}
+const state=indices.map(i=>water(i,0));
+function paint(){
+ const pal=document.body.classList.contains('light')?data.colors.light:data.colors.dark;
+ cells.forEach((r,i)=>{const c='#'+pal[state[i]];if(r.getAttribute('fill')!==c)r.setAttribute('fill',c)})
+}
+
+const strokes=[];
+data.font.forEach((row,y)=>[...row].forEach((c,x)=>{if(c==='3')strokes.push({x:x-8,y})}));
+let particles=[],epoch=0;
+function gather(){
+ epoch=time;
+ const unused=new Set(indices);
+ particles=strokes.map(({x,y},k)=>{
+  const side=x<0?-1:1,seed=hash(k,9,14);
+  const tx=Math.round(center)+x;
+  const distance=5+seed*8;
+  const origin=tx+side*distance;
+  const sx=origin<0||origin>52?tx-side*distance:origin;
+  const sy=hash(k,7,1)*6;
+  let src=-1,best=Infinity;
+  for(const i of unused){
+   const X=i%53,Y=Math.floor(i/53);
+   const cost=(X-sx)**2+1.6*(Y-sy)**2-3*state[i]+(Math.abs(X-tx)<3?14:0);
+   if(cost<best){src=i;best=cost}
+  }
+  unused.delete(src);
+  return {x,y,a:src%53,b:Math.floor(src/53),arc:(hash(k,4,2)-.5)*4,
+          delay:.19*hash(k,1,2),span:.60+.24*seed};
+ });
+}
+function imageGoal(){
+ const frame=indices.map(i=>water(i,time));
+ if(!pressure)return frame;
+ const t=paused?2:time-epoch;
+ const mid=Math.round(center);
+ for(const i of indices){
+  const d=Math.abs(i%53-mid+.5);
+  frame[i]=Math.round(frame[i]*(1-clamp((14-d)/5)*smooth(clamp(t/.32))));
+ }
+ for(const p of particles){
+  const tx=mid+p.x;
+  const q=(t-p.delay)/p.span;
+  if(q>=1){frame[53*p.y+tx]=4;continue}
+  if(q<0)continue;
+  // Splat the travelling highlight onto fixed LEDs, with a short fading wake.
+  for(let k=0;k<3;k++){
+   const u=clamp(q-k*.054),f=smooth(u);
+   const x=lerp(p.a,tx,f),y=Math.min(6,Math.max(0,lerp(p.b,p.y,f)+p.arc*Math.sin(Math.PI*f)));
+   const intensity=[4,2,1][k]*clamp(u*9+.28);
+   for(let a=Math.floor(x);a<=Math.ceil(x);a++)
+    for(let b=Math.floor(y);b<=Math.ceil(y);b++){
+     const i=b*53+a;
+     const value=Math.round(intensity*clamp(1.24-Math.hypot(a-x,b-y)));
+     frame[i]=Math.max(frame[i],value);
+    }
+  }
+ }
+ // A travelling erosion front removes pieces of strokes, then reassembles them.
+ if(!paused && t>1.25){
+  const phase=(t-1.25)%4.4;
+  const damage=smooth(clamp(phase/1.36))*smooth(clamp((3.86-phase)/1.37));
+  const lost=[];
+  for(const [k,p] of strokes.entries()){
+   const x=mid+p.x,src=p.y*53+x;
+   const rank=hash(k,6,9)*.70+.30*(.5+.5*S(phase*4+k*1.8));
+   const d=damage-rank;
+   const anchor=[0,5,7,12,15].includes(p.x+8)&&[1,3,5].includes(p.y);
+   if(d>0){
+    lost.push([src,anchor?2: d>.33?0:d>.17?1:2]);
+    const z=(t*.94+hash(k,6,3))%1;
+    if(k%3===1&&z<.83){
+     const xx=x+Math.round((p.x<0?-1:1)*(1+z*6));
+     const yy=Math.round(p.y+(p.y<=3?-1:1)*(1+z*2));
+     if(xx>=0&&xx<53&&yy>=0&&yy<7){
+      const j=yy*53+xx;
+      frame[j]=Math.max(frame[j],Math.round(2.5*(1-z)))
+     }
+    }
+   }
+  }
+  for(const [src,value] of lost)frame[src]=value;
+ }
+ return frame
+}
+// Gauss-Seidel sweeps, limited to one level per coordinate and a frame budget.
+function descend(goal,budget){
+ const error=state.map((v,i)=>v-goal[i]);
+ let changed=0;
+ const offset=Math.floor(time*24)*137;
+ for(let j=0;j<371&&changed<budget;j++){
+  const i=(offset+j*83)%371,d=Math.sign(error[i]);
+  if(!d)continue;
+  const gain=(2*Math.abs(error[i])-1)*(5+near[i].length)-2*d*near[i].reduce((s,k)=>s+error[k],0);
+  if(gain>0){state[i]-=d;error[i]-=d;changed++}
+ }
+ return error.reduce((s,e,i)=>s+5*e*e+near[i].reduce((v,j)=>v+(j>i?(e-error[j])**2:0),0),0)
+}
+function begin(m){
+ if(mode==='calendar')cells.forEach(r=>{r.removeAttribute('stroke');r.style.opacity='1'});
+ mode=m;start=time;paused=false;latched=false;pressure=0;automatic=false;
+ el('show').textContent='显示 FisH';el('cal').textContent=m==='calendar'?'恢复轮播':'查阅热力图';
+ el('pause').textContent='暂停';el('pause').disabled=m==='calendar';
+ if(m==='calendar'){origin=state.slice();selected=-1;statusLine.textContent='正在还原…'}
+}
+let automatic=false,origin=[],selected=-1;
+function inspect(e){
+ const r=svg.getBoundingClientRect();
+ const x=Math.floor((e.clientX-r.left)*53/r.width),y=Math.floor((e.clientY-r.top)*7/r.height);
+ selected=x<0||x>=53||y<0||y>=7?-1:y*53+x;
+}
+function calendarFrame(age){
+ const pixels=data.grid;
+ for(const i of indices){
+  const u=smooth(clamp((age-.14*(i%53)/52)/.32));
+  state[i]=Math.round(origin[i]*(1-u)+Number(pixels[i])*u);
+ }
+ paint();
+ const day=data.days?.[selected];
+ statusLine.textContent=age<.46?'正在还原…':day?day[0]+'  ·  '+day[1]+' 次贡献':data.days?'GitHub 公开贡献 · 移到格子上查看':'模拟数据 · 原始记录见 GitHub';
+ cells.forEach((r,i)=>{
+  const focus=age>=.46&&i===selected&&day;
+  if(focus)r.setAttribute('stroke','var(--fg)');else r.removeAttribute('stroke');
+  if(data.days)r.style.opacity=age>=.46&&!data.days[i]?'0':'1';
+ });
+}
+function render(){
+ let age=time-start,note='';
+ if(mode==='calendar'){calendarFrame(age);return}
+ if(mode==='water'&&!pressure&&age>=3){automatic=true;aim=center=26;gather();pressure=1}
+ if(mode==='water'&&pressure&&!latched&&time-epoch>=6.2){begin('swim');age=0}
+ if(mode==='swim'&&age>=9.5){begin('restore');age=0}
+ if(mode==='restore'&&age>=18){begin('water');age=0}
+ if(mode==='water'){
+  center+=Math.sign(aim-center)*Math.min(1.3,Math.abs(aim-center));
+  const goal=imageGoal();
+  let loss=descend(goal,135);
+  if(pressure&&time-epoch<1.12)loss=descend(goal,135);
+  note=(pressure?'FisH  ·  '+(latched?'已固定':automatic?'聚散':'光标已识别'):'水面')+'   /   E = '+loss;
+ }else if(mode==='swim'&&age>=1.5){
+  const f=Math.min(191,Math.floor((age-1.5)*24));
+  const sprite=data.fish[f];indices.forEach(i=>state[i]=+sprite[i]);
+  note='SWIM   /   2 BIT   ·   24 FPS'
+ }else{
+  const goal=mode==='swim'?data.fish[0]:data.grid;
+  const loss=descend(Array.from(goal,Number),mode==='swim'?32:24);
+  if(mode==='restore'&&age>=2)indices.forEach(i=>state[i]=Number(data.grid[i]));
+  note=(mode==='swim'?'FIT / FISH':age>=2?'CALENDAR · '+Math.ceil(18-age)+' s':'CALENDAR')+'   /   E = '+loss;
+ }
+ statusLine.textContent=note;paint()
+}
+function point(e){
+ const r=svg.getBoundingClientRect();
+ if(!r.width)return;
+ if(mode!=='water')return;
+ aim=Math.max(10,Math.min(42,(e.clientX-r.left)*53/r.width-.5));
+ if(!pressure){center=aim;gather()}
+ automatic=false;
+ pressure=1;
+ refresh();
+}
+function refresh(){
+ if(paused&&mode==='water'){
+  center=aim;
+  const goal=imageGoal();indices.forEach(i=>state[i]=goal[i]);
+  paint();
+ }
+ statusLine.textContent=pressure?'FisH  ·  '+(latched?'已固定':automatic?'聚散':'光标已识别'):'水面';
+ el('show').textContent=latched?'解除固定':'显示 FisH'
+}
+function away(){
+ if(!automatic&&!latched&&mode==='water'&&pressure){pressure=0;start=time;refresh()}
+}
+function track(e){
+ if(mode==='calendar'){inspect(e);return}
+ if(latched||e.pointerType==='touch')return;
+ const b=pond.getBoundingClientRect();
+ if(e.clientX>=b.left&&e.clientX<=b.right&&e.clientY>=b.top&&e.clientY<=b.bottom)point(e);
+ else away()
+}
+for(const name of ['pointermove','mousemove','pointerenter','mouseenter']){
+ pond.addEventListener(name,track)
+}
+window.addEventListener('mousemove',track,true);
+pond.onpointerleave=pond.onmouseleave=away;
+window.addEventListener('blur',away);
+function pin(e){
+ if(mode!=='water')begin('water');
+ automatic=false;latched=!latched;
+ if(!latched){away();refresh();return}
+ if(e&&e.detail)point(e);
+ else{aim=center=26;gather();pressure=1;refresh()}
+}
+let lastTap=-Infinity;
+pond.onclick=e=>{
+ const now=performance.now();
+ if(mode==='calendar'){inspect(e);return}
+ if(e.detail>=2 || now-lastTap<410){begin('calendar');inspect(e);return}
+ lastTap=now;pin(e)
+};
+pond.ondblclick=e=>{e.preventDefault();if(mode!=='calendar')begin('calendar');inspect(e)};
+
+el('show').onclick=()=>pin();
+pond.onkeydown=e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();pin()}};
+el('theme').onclick=()=>{document.body.classList.toggle('light');paint()};
+el('swim').onclick=()=>begin('swim');
+el('cal').onclick=()=>begin(mode==='calendar'?'water':'calendar');
+el('pause').onclick=()=>{paused=!paused;el('pause').textContent=paused?'继续':'暂停'};
+let prev=0;
+function tick(now){
+ const fps=mode==="swim"||mode==="restore"?24:48; if(!paused&&now-prev>=1000/fps){prev=now-(now-prev)%(1000/fps);time+=1/fps;render()}
+ requestAnimationFrame(tick)
+}
+if(paused)el('pause').textContent='继续';
+if(location.hash==="#swim"&&!paused)begin("swim");
+render();requestAnimationFrame(tick)
+</script></html>
+
+
+

@@ -1,0 +1,4 @@
+# story, wave or rotate (weekly)
+mode = "story"
+# 22 seconds of motion followed by 16 seconds at rest
+seconds = 38
