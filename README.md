@@ -19,5 +19,5 @@ I’m an AI undergraduate at Shenzhen University, an independent developer, and 
   <source media="(prefers-reduced-motion: reduce) and (prefers-color-scheme: dark)" srcset="./assets/static-dark.svg">
   <source media="(prefers-reduced-motion: reduce)" srcset="./assets/static-light.svg">
   <source media="(prefers-color-scheme: dark)" srcset="./assets/matrix-dark.svg">
-  <img width="100%" src="./assets/matrix-light.svg" alt="My contributions spell FisH, turn into a swimming fish, then return to the calendar for 16 seconds.">
+  <img width="100%" src="./assets/matrix-light.svg" alt="Ripple — FisH dissolves into a little fish. A glowing heart hatches and a school swims home.">
 </picture>

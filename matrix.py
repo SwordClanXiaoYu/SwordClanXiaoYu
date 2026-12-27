@@ -1,54 +1,13 @@
-import datetime as dt
-import json
-import os
-import random
-import tomllib
-import urllib.request
+"""Ripple: an offline pixel short. Run python matrix.py to rebuild both themes."""
+from math import sin
 import xml.etree.ElementTree as ET
 from pathlib import Path
+from fit import optimize
 
 PALETTES = {
     "light": "eff1f3 aceebb 4ac26b 2da44e 116329".split(),
     "dark": "151b23 033a16 196c2e 2ea043 56d364".split()
 }
-LEVELS = "NONE FIRST_QUARTILE SECOND_QUARTILE THIRD_QUARTILE FOURTH_QUARTILE".split()
-
-def calendar():
-    query = """query($user:String!){user(login:$user){contributionsCollection{
-      contributionCalendar{weeks{contributionDays{date weekday contributionLevel}}}}}}"""
-    body = json.dumps(dict(query=query, variables=dict(user=os.environ["GITHUB_REPOSITORY_OWNER"])))
-    req = urllib.request.Request("https://api.github.com/graphql", body.encode(),
-        {"Authorization":"Bearer "+os.environ["GH_TOKEN"], "Content-Type":"application/json"})
-    with urllib.request.urlopen(req, timeout=25) as response:
-        data = json.load(response)
-    if data.get("errors"):
-        raise ValueError("Contribution query failed")
-    weeks = data["data"]["user"]["contributionsCollection"]["contributionCalendar"]["weeks"]
-    grid = {}
-    dates = []
-    for x, week in enumerate(weeks):
-        for day in week["contributionDays"]:
-            date = dt.date.fromisoformat(day["date"])
-            y = day["weekday"]
-            if (date.weekday()+1)%7 != y or (x,y) in grid:
-                raise ValueError("Invalid weekday")
-            dates.append(date)
-            grid[x,y] = LEVELS.index(day["contributionLevel"])
-    if not (52 <= len(weeks) <= 54 and 364 <= len(grid) <= 367 and
-            all((b-a).days == 1 for a,b in zip(dates,dates[1:]))):
-        raise ValueError("Incomplete calendar")
-    return grid
-
-def sample():
-    rng = random.Random(19)
-    return {(x,y):rng.choices(range(5),[60,14,11,9,6])[0]
-            for x in range(53) for y in range(7)}
-
-def wave(grid):
-    for (x,y),level in grid.items():
-        t = 4+x*.34+abs(3-y)*.22
-        yield [(s,x,y,c,1) for s,c in [(0,level),(t,level),(t+.65,min(4,level+2)),(t+2,level),(30,level)]]
-
 def render(paths,width,theme,seconds,static=False):
     palette = PALETTES[theme]
     svg = ET.Element("svg", xmlns="http://www.w3.org/2000/svg",viewBox=f"0 0 {width*13} 91",
@@ -74,21 +33,8 @@ def render(paths,width,theme,seconds,static=False):
         raise ValueError("Unexpected image size")
     return raw
 
-from fit import optimize, energy, graph
-
 FPS=24
 INK=(0,2,3,4)
-FONT=tuple(".".join(row) for row in zip(
-    ("....","3333","3...","333.","3...","3...","...."),
-    (".","3",".","3","3","3","."),
-    ("....","....","3333","33..","..33","333.","...."),
-    ("....","3..3","3..3","3333","3..3","3..3","....")))
-
-def title(grid):
-    return {(x,y):INK[int(FONT[y][x-18])] if 18<=x<18+len(FONT[y]) and
-            FONT[y][x-18]!='.' else 0 for x,y in grid}
-
-# Four indexed inks. A high forehead, two-pixel pupil and pale cheek.
 HEAD=(".......",
       "..223..",
       ".33333.",
@@ -159,7 +105,7 @@ def lagoon(grid,frame,pos):
             dot(pos-2-10*d,3+3*d+sin(6*d+j),2 if d<.4 else 1)
     if 6.25<t<6.98:
         dot(round(pos)+11+4*(t-6.25),4-2*(t-6.25),3)
-    if t>=6.98:
+    if 6.98<=t<8.5:
         # The last bubble opens into a tiny heart.
         for j,row in enumerate((".#.#.","#####",".###.","..#..")):
             for i,c in enumerate(row):
@@ -182,6 +128,8 @@ def fish(grid,frame):
         travel=(u*u/(2*ramp) if u<ramp else
                 1-ramp-(1-u)**2/(2*ramp) if u>1-ramp else u-ramp/2)
         pos=35+(width-12)*travel/(1-ramp)
+    if t>=8:
+        pos=23+4*ease((t-8)/3)-4*ease((t-11)/1.7)+53*ease((t-14)/6)
     x0=int(pos)
     mix=pos-x0
     phase=(frame//3)%8
@@ -212,6 +160,7 @@ def fish(grid,frame):
         eye=((round(pos)+7)%width,y)
         if eye in grid and body[y][4]==".":
             out[eye]=0
+    reunion(out,t,pos)
     return out
 
 def water(grid,t):
@@ -233,69 +182,104 @@ def water(grid,t):
         out[x,y]=round(3*min(1,max(0,(n-.29)*2.05)))
     return out
 
-def timeline(grid):
-    current=grid.copy()
-    def hold(seconds,name):
-        for _ in range(seconds*FPS):
-            yield current.copy(),name,0,0
-    def fit(target,seconds,name):
-        trace=optimize(current,target)
-        loss=energy(current,target,graph(grid))
-        j=0
-        for i in range(1,int(seconds*FPS)+1):
-            stop=round(len(trace)*(i-1)/(seconds*FPS-1))
-            while j<stop:
-                p,v,loss=trace[j]
-                current[p]=v
-                j+=1
-            yield current.copy(),name,j,loss
-    yield from fit(water(grid,0),2,"Fit / Water")
-    letters=Path(__file__).with_name("letters.txt").read_text().splitlines()
-    if len(letters)!=156:
-        raise ValueError("Incomplete title sequence")
-    for i,row in enumerate(letters):
-        current={(x,y):int(row[y*53+x]) if x<53 else 0 for x,y in grid}
-        yield current.copy(),"Water" if i<24 else "FisH",0,0
-    yield from fit(fish(grid,0),.5,"Fit / Fish")
+def ease(u):
+    u=max(0,min(1,u))
+    return u*u*(3-2*u)
+
+def reunion(out,t,pos):
+    """The heart hatches. A little scout fetches two friends from the reeds."""
+    def dot(x,y,v):
+        x=round(x)%53
+        if (x-round(pos))%53>=10 and 0<=y<7:
+            out[x,y]=INK[v]
+    def fry(x,y,left=False):
+        # The two-pixel fork folds on alternating strokes.
+        sign=1 if left else -1
+        for j in (-1,0,1):
+            dot(x,y+j,2 if j else 3)
+            dot(x+sign,y+j,3 if j==0 else 2)
+        dot(x-sign,y,3)
+        dot(x+2*sign,y,1)
+        for j in (-1,1):
+            dot(x+3*sign,y+(j if int(6*t)%2 else 0),2)
+    if t<8.5:
+        return
+    a=t-8.5
+    if a<.55:
+        for dx,dy in ((0,1),(0,-1),(2,0),(-2,0)):
+            dot(37+dx*(1+2*a),round(3+dy*(1+3*a)),2)
+    # The scout darts to the right, across the seam, then turns to greet the adult.
+    x=37+31*ease(a/4.2)
+    if a<4.4:
+        fry(x,3+round(sin(a*3)))
+        for j in range(2):
+            if a>2.35+j*.68:
+                fry(x-7*(1+j),2+2*j)
+    else:
+        # A call and response, then everyone follows in formation.
+        u=ease((a-4.4)/1.85)
+        for j in range(3):
+            xx=15-7*j+u*(pos-23+1)
+            fry(xx,3+round(sin(3*a+j)),a<5.25)
+        if a<6.25:
+            for j in range(3):
+                k=(a-4.4)*2-j
+                if 0<k<1.5:
+                    dot(18-7*j+round(k),4-round(3*k),3)
+    return
+
+def blend(first,last):
+    """Use the priority queue solver to order all intermediate pixel changes."""
+    changes=optimize(first,last)
+    state=first.copy()
+    cursor=0
+    for i in range(FPS):
+        end=round(len(changes)*ease((i+1)/FPS))
+        while cursor<end:
+            p,value,_=changes[cursor]
+            state[p]=value
+            cursor+=1
+        yield state.copy()
+
+GRID=tuple((x,y) for x in range(53) for y in range(7))
+LAP=20
+def sequence():
+    # Noise is sampled on a continuous time axis across the repeat boundary.
     for i in range(8*FPS):
-        current=fish(grid,i)
-        yield current.copy(),"Swim",0,0
-    yield from fit(grid,5,"Fit / Calendar")
-    yield from hold(16,"Calendar")
+        yield water(GRID,(i-8*FPS)/FPS)
+    rows=Path(__file__).with_name('letters.txt').read_text().splitlines()
+    if len(rows)!=156:
+        raise ValueError("Missing title frames")
+    for row in rows:
+        title={(x,y):int(row[53*y+x]) for x,y in GRID}
+        yield title
+    yield from blend(title,fish(GRID,0))
+    for i in range(LAP*FPS):
+        scene=fish(GRID,i)
+        yield scene
+    yield from blend(scene,water(GRID,-11))
+    for i in range(3*FPS):
+        yield water(GRID,-11+i/FPS)
 
-def story(grid):
-    frames=[a for a,*_ in timeline(grid)]+[grid]
-    frames[22*FPS-1]=frames[22*FPS-2]  # First fully restored frame at exactly 22 s.
-    for x,y in grid:
-        yield [(i/FPS,x,y,f[x,y],1) for i,f in enumerate(frames)
-               if i in (0,len(frames)-1) or f[x,y]!=frames[i-1][x,y]]
-
-def build(grid,mode,folder,seconds=38):
-    if mode=="rotate":
-        mode=("story","wave")[(dt.date.today().toordinal()//7)%2]
-    paths=list({"story":story,"wave":wave}[mode](grid))
-    width=max(x for x,y in grid)+1
+def build(folder):
+    frames=list(sequence())
+    seconds=len(frames)/FPS
+    frames.append(frames[0])
+    paths=[]
+    still=[]
+    portrait=fish(GRID,184)
+    for p in GRID:
+        x,y=p
+        paths.append([(i/FPS,x,y,f[p],1) for i,f in enumerate(frames)
+                      if i in (0,len(frames)-1) or f[p]!=frames[i-1][p]])
+        still.append([(i,x,y,portrait[p],1) for i in (0,1)])
     files={}
     for theme in PALETTES:
-        for static in (False,True):
-            name=("static" if static else "matrix")+"-"+theme+".svg"
-            files[name]=render(paths,width,theme,seconds,static)
-    folder.mkdir(exist_ok=True)
+        files[f"matrix-{theme}.svg"]=render(paths,53,theme,seconds)
+        files[f"static-{theme}.svg"]=render(still,53,theme,seconds,True)
     for name,raw in files.items():
         (folder/name).write_bytes(raw)
+    return files
 
 if __name__=="__main__":
-    import argparse
-    parser=argparse.ArgumentParser()
-    parser.add_argument("--live",action="store_true")
-    args=parser.parse_args()
-    config=tomllib.loads(Path("matrix.toml").read_text())
-    seconds=config["seconds"]
-    if type(seconds)!=int or not 15<=seconds<=120:
-        raise ValueError("Expected 15 to 120 seconds")
-    build(calendar() if args.live else sample(),config["mode"],Path("assets"),seconds)
-
-
-
-
-
+    build(Path(__file__).parent/"assets")

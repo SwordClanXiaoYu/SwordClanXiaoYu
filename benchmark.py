@@ -1,16 +1,16 @@
-from matrix import sample, water, fish, FPS, timeline
+from matrix import water, fish, FPS, GRID, sequence
 from fit import optimize, graph, energy
 from statistics import median
 from time import perf_counter
 
 def scenes(grid):
-    previous=next(f for i,(f,*_) in enumerate(timeline(grid)) if i==int(8.5*FPS)-1)
-    return [(grid,water(grid,0)),(previous,fish(grid,0)),(fish(grid,8*FPS-1),grid)]
+    frames=list(sequence())
+    return [(frames[347],fish(grid,0)),(fish(grid,479),water(grid,-11))]
 
 if __name__=="__main__":
     for method in ("cyclic","heap","scan"):
         times=[]
-        pairs=scenes(sample())
+        pairs=scenes(GRID)
         for _ in range(7):
             start=perf_counter()
             runs=[optimize(a,b,method) for a,b in pairs]
